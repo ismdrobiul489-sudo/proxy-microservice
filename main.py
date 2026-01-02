@@ -163,62 +163,41 @@ def verify_proxy(proxy: str) -> Optional[Dict]:
     try:
         start = time.time()
         
-        # Check if it's SOCKS4 proxy
-        if proxy.startswith("socks4://"):
-            # SOCKS4 proxy verification
-            import socks
-            import socket
-            
-            # Parse proxy
-            proxy_host = proxy.replace("socks4://", "").split(":")[0]
-            proxy_port = int(proxy.replace("socks4://", "").split(":")[1])
-            
-            # Configure SOCKS4
-            socks.set_default_proxy(socks.SOCKS4, proxy_host, proxy_port)
-            socket.socket = socks.socksocket
-            
-            response = requests.get(
-                "http://httpbin.org/ip",
-                timeout=VERIFY_TIMEOUT,
-                headers={"User-Agent": "Mozilla/5.0"}
-            )
-            
-            # Reset socket to default
-            import importlib
-            importlib.reload(socket)
-        else:
-            # HTTP/HTTPS proxy verification with MULTIPLE test URLs for better success rate
-            # Professional proxy checkers use multiple endpoints!
-            TEST_URLS = [
-                "http://icanhazip.com",  # Simple IP return
-                "http://checkip.amazonaws.com",  # AWS endpoint
-                "http://api.ipify.org",  # Fast IP service
-                "http://httpbin.org/ip"  # Last resort
-            ]
-            
-            response = None
-            last_error = None
-            
-            # Try each URL until one succeeds
-            for test_url in TEST_URLS:
-                try:
-                    response = requests.get(
-                        test_url,
-                        proxies={"http": proxy, "https": proxy},
-                        timeout=VERIFY_TIMEOUT,
-                        headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
-                    )
-                    
-                    # If successful, break
-                    if response.status_code == 200:
-                        break
-                except requests.exceptions.RequestException as e:
-                    last_error = e
-                    continue  # Try next URL
-            
-            # If no URL worked, raise exception
-            if response is None or response.status_code != 200:
-                raise Exception(f"All test URLs failed")
+        # Unified verification for HTTP/SOCKS (requests handles SOCKS via pysocks)
+        TEST_URLS = [
+            "http://icanhazip.com",  # Simple IP return
+            "http://checkip.amazonaws.com",  # AWS endpoint
+            "http://api.ipify.org",  # Fast IP service
+            "http://httpbin.org/ip"  # Last resort
+        ]
+        
+        response = None
+        
+        # Try each URL until one succeeds
+        for test_url in TEST_URLS:
+            try:
+                # requests supports socks4:// and socks5:// natively if pysocks is installed
+                check_proxies = {
+                    "http": proxy, 
+                    "https": proxy
+                }
+                
+                response = requests.get(
+                    test_url,
+                    proxies=check_proxies,
+                    timeout=VERIFY_TIMEOUT,
+                    headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+                )
+                
+                # If successful, break
+                if response.status_code == 200:
+                    break
+            except requests.exceptions.RequestException:
+                continue  # Try next URL
+        
+        # If no URL worked, raise exception
+        if response is None or response.status_code != 200:
+            raise Exception(f"All test URLs failed")
         
         latency_ms = int((time.time() - start) * 1000)
         
@@ -283,9 +262,18 @@ def update_proxy_list():
             # Verify proxies
             new_verified = verify_proxies_parallel(test_sample)
             
+            # STABILITY CHECK: Don't overwrite a good list with a tiny list (e.g. < 10)
+            # unless the current list is empty or very old.
             if new_verified:
-                # Sort by latency and keep top N
-                new_verified.sort(key=lambda x: x["latency_ms"])
+                current_count = len(verified_proxies)
+                new_count = len(new_verified)
+                
+                if current_count > 20 and new_count < 10:
+                    print(f"⚠️ Stability Alert: New scan found only {new_count} proxies (Current: {current_count}). Keeping old list.")
+                    pass  # Skip update this cycle
+                else:
+                    # Sort by latency and keep top N
+                    new_verified.sort(key=lambda x: x["latency_ms"])
                 
                 # Critial section: Update global list safely
                 with data_lock:
