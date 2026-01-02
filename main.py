@@ -270,20 +270,20 @@ def update_proxy_list():
                 
                 if current_count > 20 and new_count < 10:
                     print(f"⚠️ Stability Alert: New scan found only {new_count} proxies (Current: {current_count}). Keeping old list.")
-                    pass  # Skip update this cycle
+                    # Skip update this cycle - don't modify global list
                 else:
                     # Sort by latency and keep top N
                     new_verified.sort(key=lambda x: x["latency_ms"])
-                
-                # Critial section: Update global list safely
-                with data_lock:
-                    verified_proxies = new_verified[:KEEP_TOP_N]
-                    last_update_time = datetime.now()
-                
-                print(f"\n✅ Update complete!")
-                print(f"   Working proxies: {len(verified_proxies)}")
-                print(f"   Fastest: {verified_proxies[0]['latency_ms']}ms")
-                print(f"   Slowest: {verified_proxies[-1]['latency_ms']}ms")
+                    
+                    # Critical section: Update global list safely (INSIDE else block!)
+                    with data_lock:
+                        verified_proxies = new_verified[:KEEP_TOP_N]
+                        last_update_time = datetime.now()
+                    
+                    print(f"\n✅ Update complete!")
+                    print(f"   Working proxies: {len(verified_proxies)}")
+                    print(f"   Fastest: {verified_proxies[0]['latency_ms']}ms")
+                    print(f"   Slowest: {verified_proxies[-1]['latency_ms']}ms")
             else:
                 print("⚠️ No working proxies found, keeping old list")
             
