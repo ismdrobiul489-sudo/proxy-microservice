@@ -53,6 +53,19 @@ last_update_time: Optional[datetime] = None
 start_time = datetime.now()
 data_lock = threading.Lock()  # Protects verified_proxies read/write
 
+# ===== PLATFORM-SPECIFIC PROXY POOLS =====
+facebook_proxies: List[Dict] = []
+youtube_proxies: List[Dict] = []
+instagram_proxies: List[Dict] = []
+platform_last_update: Dict[str, datetime] = {}
+
+# Platform test URLs
+PLATFORM_TEST_URLS = {
+    "facebook": "https://www.facebook.com/",
+    "youtube": "https://www.youtube.com/",
+    "instagram": "https://www.instagram.com/",
+}
+
 
 def is_blacklisted(proxy: str) -> bool:
     """Check if proxy is currently blacklisted"""
@@ -377,15 +390,6 @@ def get_proxies():
         "slowest_latency_ms": current_proxies[-1]["latency_ms"]
     }
 
-if __name__ == "__main__":
-    import uvicorn
-    import os
-    # Start the server properly (Render uses PORT env var, local defaults to 8080)
-    port = int(os.environ.get("PORT", 8080))
-    log(f"🌟 Starting Proxy Service on port {port}...")
-    uvicorn.run("main:app", host="0.0.0.0", port=port, reload=True)
-
-
 @app.get("/stats")
 def get_stats():
     """Detailed statistics"""
@@ -415,8 +419,194 @@ def get_stats():
             "max_workers": MAX_WORKERS,
             "keep_top_n": KEEP_TOP_N,
             "blacklist_ban_hours": BLACKLIST_BAN_HOURS
+        },
+        # Platform-specific counts
+        "platform_proxies": {
+            "facebook": len(facebook_proxies),
+            "youtube": len(youtube_proxies),
+            "instagram": len(instagram_proxies)
         }
     }
 
 
+# ===== PLATFORM-SPECIFIC VERIFICATION =====
 
+def verify_proxy_for_platform(proxy: str, platform: str) -> Optional[Dict]:
+    """Verify a proxy against a specific social media platform"""
+    test_url = PLATFORM_TEST_URLS.get(platform)
+    if not test_url:
+        return None
+    
+    try:
+        start = time.time()
+        
+        proxies = {"http": proxy, "https": proxy}
+        response = requests.get(
+            test_url,
+            proxies=proxies,
+            timeout=10,
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+        )
+        
+        latency_ms = int((time.time() - start) * 1000)
+        
+        if response.status_code == 200 and latency_ms < 15000:
+            return {
+                "url": proxy,
+                "latency_ms": latency_ms,
+                "platform": platform,
+                "verified_at": datetime.now().isoformat()
+            }
+    except:
+        pass
+    
+    return None
+
+
+def verify_platform_proxies(proxy_list: List[str], platform: str) -> List[Dict]:
+    """Verify proxies against a specific platform in parallel"""
+    verified = []
+    
+    log(f"🔬 [{platform.upper()}] Verifying {len(proxy_list)} proxies...")
+    
+    with ThreadPoolExecutor(max_workers=10) as executor:
+        futures = {executor.submit(verify_proxy_for_platform, proxy, platform): proxy for proxy in proxy_list}
+        
+        for future in as_completed(futures):
+            result = future.result()
+            if result:
+                verified.append(result)
+    
+    log(f"✅ [{platform.upper()}] Found {len(verified)} working proxies")
+    return verified
+
+
+def update_platform_proxies():
+    """Background thread: Update platform-specific proxy lists"""
+    global facebook_proxies, youtube_proxies, instagram_proxies, platform_last_update
+    
+    while True:
+        time.sleep(60)  # Wait 1 minute after startup before first run
+        
+        try:
+            # Get top 50 fast proxies from general pool
+            with data_lock:
+                test_pool = [p["url"] for p in verified_proxies[:50]] if verified_proxies else []
+            
+            if not test_pool:
+                log("⚠️ No proxies in general pool for platform testing")
+                time.sleep(300)
+                continue
+            
+            log("\n" + "="*60)
+            log(f"🌐 Starting platform-specific verification...")
+            log("="*60)
+            
+            # Verify for each platform
+            for platform in ["facebook", "youtube", "instagram"]:
+                new_verified = verify_platform_proxies(test_pool, platform)
+                
+                if new_verified:
+                    new_verified.sort(key=lambda x: x["latency_ms"])
+                    
+                    with data_lock:
+                        if platform == "facebook":
+                            facebook_proxies = new_verified[:30]
+                        elif platform == "youtube":
+                            youtube_proxies = new_verified[:30]
+                        elif platform == "instagram":
+                            instagram_proxies = new_verified[:30]
+                        
+                        platform_last_update[platform] = datetime.now()
+            
+            log(f"✅ Platform verification complete!")
+            log(f"   Facebook: {len(facebook_proxies)} | YouTube: {len(youtube_proxies)} | Instagram: {len(instagram_proxies)}")
+            
+        except Exception as e:
+            log(f"❌ Platform verification failed: {e}")
+        
+        time.sleep(600)  # Run every 10 minutes
+
+
+# Start platform update thread
+platform_thread = threading.Thread(target=update_platform_proxies, daemon=True, name="PlatformVerifyThread")
+platform_thread.start()
+log("🌐 Platform-specific proxy verification started")
+
+
+# ===== PLATFORM-SPECIFIC ENDPOINTS =====
+
+@app.get("/Proxy-Facebook")
+def get_facebook_proxies():
+    """Get proxies verified against Facebook"""
+    with data_lock:
+        current_proxies = facebook_proxies.copy() if facebook_proxies else []
+        last_update = platform_last_update.get("facebook")
+    
+    if not current_proxies:
+        return {
+            "platform": "facebook",
+            "proxies": [],
+            "count": 0,
+            "message": "Facebook proxies are being verified. Please wait a few minutes."
+        }
+    
+    return {
+        "platform": "facebook",
+        "proxies": current_proxies,
+        "count": len(current_proxies),
+        "last_update": last_update.isoformat() if last_update else None
+    }
+
+
+@app.get("/Proxy-YouTube")
+def get_youtube_proxies():
+    """Get proxies verified against YouTube"""
+    with data_lock:
+        current_proxies = youtube_proxies.copy() if youtube_proxies else []
+        last_update = platform_last_update.get("youtube")
+    
+    if not current_proxies:
+        return {
+            "platform": "youtube",
+            "proxies": [],
+            "count": 0,
+            "message": "YouTube proxies are being verified. Please wait a few minutes."
+        }
+    
+    return {
+        "platform": "youtube",
+        "proxies": current_proxies,
+        "count": len(current_proxies),
+        "last_update": last_update.isoformat() if last_update else None
+    }
+
+
+@app.get("/Proxy-Instagram")
+def get_instagram_proxies():
+    """Get proxies verified against Instagram"""
+    with data_lock:
+        current_proxies = instagram_proxies.copy() if instagram_proxies else []
+        last_update = platform_last_update.get("instagram")
+    
+    if not current_proxies:
+        return {
+            "platform": "instagram",
+            "proxies": [],
+            "count": 0,
+            "message": "Instagram proxies are being verified. Please wait a few minutes."
+        }
+    
+    return {
+        "platform": "instagram",
+        "proxies": current_proxies,
+        "count": len(current_proxies),
+        "last_update": last_update.isoformat() if last_update else None
+    }
+
+
+if __name__ == "__main__":
+    import uvicorn
+    port = int(os.environ.get("PORT", 8080))
+    log(f"🌟 Starting Proxy Service on port {port}...")
+    uvicorn.run("main:app", host="0.0.0.0", port=port, reload=True)
