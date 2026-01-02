@@ -2,12 +2,22 @@ import requests
 import threading
 import time
 import random
+import sys
+import os
 from datetime import datetime, timedelta
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import List, Dict, Optional
+
+# Fix terminal buffering - forces immediate output
+os.environ['PYTHONUNBUFFERED'] = '1'
+
+
+def log(msg: str):
+    """Print with immediate flush to terminal"""
+    print(msg, flush=True)
 
 app = FastAPI(title="Proxy Scraper Service", version="1.0.0")
 
@@ -83,7 +93,7 @@ def fetch_proxies_from_sources() -> set:
     primary_success = False
     
     # --- PRIMARY SOURCE: ProxyScrape ---
-    print(f"🔍 Fetching proxies from Primary Source (ProxyScrape)...")
+    log(f"🔍 Fetching proxies from Primary Source (ProxyScrape)...")
     for i, source_url in enumerate(PROXY_SOURCES, 1):
         try:
             response = requests.get(source_url, timeout=30)
@@ -102,18 +112,18 @@ def fetch_proxies_from_sources() -> set:
                             raw_proxies.add(line)
                 
                 added_count = len(raw_proxies) - count_before
-                print(f"  ✅ Primary Source {i}: Fetched {added_count} proxies")
+                log(f"  ✅ Primary Source {i}: Fetched {added_count} proxies")
                 
                 # Consider success if we got a decent amount of proxies (e.g. > 50)
                 if added_count > 50:
                     primary_success = True
         except Exception as e:
-            print(f"  ❌ Primary Source {i} failed: {str(e)[:50]}")
+            log(f"  ❌ Primary Source {i} failed: {str(e)[:50]}")
 
     # --- SECONDARY SOURCE: GeoNode (Failover) ---
     # Only run if Primary failed or yielded low results
     if not primary_success:
-        print("⚠️ Primary source failed or insufficient data. Switching to Secondary Source (GeoNode)...")
+        log("⚠️ Primary source failed or insufficient data. Switching to Secondary Source (GeoNode)...")
         try:
             # Include both HTTP and SOCKS4 (no auth needed, fast!)
             # 500 limit (enough since we test 300/cycle)
@@ -146,12 +156,12 @@ def fetch_proxies_from_sources() -> set:
                                 raw_proxies.add(proxy_url)
                                 geonode_count += 1
                 
-                print(f"  ✅ Secondary Source (GeoNode): Added {geonode_count} proxies")
+                log(f"  ✅ Secondary Source (GeoNode): Added {geonode_count} proxies")
         except Exception as e:
-            print(f"  ❌ Secondary Source (GeoNode) failed: {str(e)[:50]}")
+            log(f"  ❌ Secondary Source (GeoNode) failed: {str(e)[:50]}")
     else:
-        print(f"✨ Primary Source successful ({len(raw_proxies)} proxies). Skipping Secondary.")
-    print(f"🚫 Currently blacklisted: {len([p for p in proxy_blacklist.keys() if is_blacklisted(p)])}")
+        log(f"✨ Primary Source successful ({len(raw_proxies)} proxies). Skipping Secondary.")
+    log(f"🚫 Currently blacklisted: {len([p for p in proxy_blacklist.keys() if is_blacklisted(p)])}")
     return raw_proxies
 
 
@@ -220,7 +230,7 @@ def verify_proxies_parallel(proxy_list: List[str]) -> List[Dict]:
     """Verify multiple proxies in parallel"""
     verified = []
     
-    print(f"🔬 Verifying {len(proxy_list)} proxies with {MAX_WORKERS} workers...")
+    log(f"🔬 Verifying {len(proxy_list)} proxies with {MAX_WORKERS} workers...")
     
     with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
         futures = {executor.submit(verify_proxy, proxy): proxy for proxy in proxy_list}
@@ -230,7 +240,7 @@ def verify_proxies_parallel(proxy_list: List[str]) -> List[Dict]:
             if result:
                 verified.append(result)
                 if len(verified) % 10 == 0:
-                    print(f"  ✓ Found {len(verified)} working proxies...")
+                    log(f"  ✓ Found {len(verified)} working proxies...")
     
     return verified
 
@@ -241,15 +251,15 @@ def update_proxy_list():
     
     while True:
         try:
-            print("\n" + "="*60)
-            print(f"🚀 Starting proxy update cycle at {datetime.now().strftime('%H:%M:%S')}")
-            print("="*60)
+            log("\n" + "="*60)
+            log(f"🚀 Starting proxy update cycle at {datetime.now().strftime('%H:%M:%S')}")
+            log("="*60)
             
             # Fetch raw proxies
             raw_proxies = fetch_proxies_from_sources()
             
             if not raw_proxies:
-                print("⚠️ No proxies fetched, keeping old list")
+                log("⚠️ No proxies fetched, keeping old list")
                 time.sleep(SCRAPE_INTERVAL)
                 continue
             
@@ -269,7 +279,7 @@ def update_proxy_list():
                 new_count = len(new_verified)
                 
                 if current_count > 20 and new_count < 10:
-                    print(f"⚠️ Stability Alert: New scan found only {new_count} proxies (Current: {current_count}). Keeping old list.")
+                    log(f"⚠️ Stability Alert: New scan found only {new_count} proxies (Current: {current_count}). Keeping old list.")
                     # Skip update this cycle - don't modify global list
                 else:
                     # Sort by latency and keep top N
@@ -280,17 +290,17 @@ def update_proxy_list():
                         verified_proxies = new_verified[:KEEP_TOP_N]
                         last_update_time = datetime.now()
                     
-                    print(f"\n✅ Update complete!")
-                    print(f"   Working proxies: {len(verified_proxies)}")
-                    print(f"   Fastest: {verified_proxies[0]['latency_ms']}ms")
-                    print(f"   Slowest: {verified_proxies[-1]['latency_ms']}ms")
+                    log(f"\n✅ Update complete!")
+                    log(f"   Working proxies: {len(verified_proxies)}")
+                    log(f"   Fastest: {verified_proxies[0]['latency_ms']}ms")
+                    log(f"   Slowest: {verified_proxies[-1]['latency_ms']}ms")
             else:
-                print("⚠️ No working proxies found, keeping old list")
+                log("⚠️ No working proxies found, keeping old list")
             
         except Exception as e:
-            print(f"❌ Update cycle failed: {e}")
+            log(f"❌ Update cycle failed: {e}")
         
-        print(f"\n💤 Sleeping for {SCRAPE_INTERVAL // 60} minutes...\n")
+        log(f"\n💤 Sleeping for {SCRAPE_INTERVAL // 60} minutes...\n")
         time.sleep(SCRAPE_INTERVAL)
 
 
@@ -301,8 +311,8 @@ update_thread.start()
 
 @app.on_event("startup")
 async def startup_event():
-    print("🌟 Proxy Scraper Service Starting...")
-    print("⏳ Initial proxy fetch will begin shortly...")
+    log("🌟 Proxy Scraper Service Starting...")
+    log("⏳ Initial proxy fetch will begin shortly...")
 
 
 @app.get("/")
@@ -372,7 +382,7 @@ if __name__ == "__main__":
     import os
     # Start the server properly (Render uses PORT env var, local defaults to 8080)
     port = int(os.environ.get("PORT", 8080))
-    print(f"🌟 Starting Proxy Service on port {port}...")
+    log(f"🌟 Starting Proxy Service on port {port}...")
     uvicorn.run("main:app", host="0.0.0.0", port=port, reload=True)
 
 
